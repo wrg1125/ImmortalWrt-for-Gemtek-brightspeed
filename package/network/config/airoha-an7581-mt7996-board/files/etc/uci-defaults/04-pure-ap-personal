@@ -1,0 +1,78 @@
+#!/bin/sh
+#
+# XR1710G Pure-AP personalisation for THIS deployment only.
+#
+# Runs after board.d/03_wifi_defaults and uci-defaults/03_wireless, so the
+# generated /etc/config/wireless already carries the vendor defaults
+# (country US, 2.4G/5G ch36 EHT160/6G ch37 EHT320, ImmortalWrt-* SSIDs).
+# We only rewrite what has to match the GL-MT3600BE main AP and the
+# household addressing plan; radio hardware parameters stay untouched.
+#
+#   * SSID/key/roaming identical to 10.0.0.4 (GL-MT3600BE): FX / psk2+ccmp
+#     802.11r + 802.11k + 802.11v, mobility domain a1b2 (FT with 3600BE)
+#   * 6 GHz keeps SAE + mandatory PMF, as hostapd requires on that band
+#   * management address 10.0.0.3/24, gateway/DNS on the main LAN
+#   * every front port lands in br-lan so any cable works
+
+[ "$(board_name)" = "gemtek,xr1710g" ] || exit 0
+
+SSID='FX'
+KEY='081125wrG'
+MD='a1b2'
+
+# --- wireless -------------------------------------------------------------
+[ -f /etc/config/wireless ] || /sbin/wifi config 2>/dev/null
+
+for sec in $(uci show wireless | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
+	dev=$(uci -q get "wireless.$sec.device")
+	band=$(uci -q get "wireless.$dev.band")
+
+	uci set "wireless.$sec.ssid=$SSID"
+	uci set "wireless.$sec.key=$KEY"
+	uci set "wireless.$sec.ieee80211r=1"
+	uci set "wireless.$sec.mobility_domain=$MD"
+	uci set "wireless.$sec.ft_over_ds=1"
+	uci set "wireless.$sec.ft_psk_generate_local=1"
+	uci set "wireless.$sec.ieee80211k=1"
+	uci set "wireless.$sec.ieee80211v=1"
+	uci set "wireless.$sec.wps_pushbutton=0"
+	uci set "wireless.$sec.wps_label=0"
+
+	if [ "$band" = "6g" ]; then
+		# 6 GHz only allows WPA3 (SAE) with protected management frames.
+		uci set "wireless.$sec.encryption=sae"
+		uci set "wireless.$sec.ieee80211w=2"
+	else
+		uci set "wireless.$sec.encryption=psk2+ccmp"
+		uci set "wireless.$sec.ieee80211w=1"
+	fi
+done
+
+uci commit wireless
+
+# --- network --------------------------------------------------------------
+# Pure AP: no DHCP server in this image, clients are served by 10.0.0.1.
+uci set network.lan.ipaddr='10.0.0.3'
+uci set network.lan.netmask='255.255.255.0'
+uci set network.lan.gateway='10.0.0.1'
+uci set network.lan.dns='10.0.0.2'
+
+# Bridge the WAN netdev into br-lan: in AP mode the uplink may be plugged
+# into any of the four ports.
+uci -q delete network.wan
+uci -q delete network.wan6
+
+idx=0
+while uci -q get "network.@device[$idx]" >/dev/null 2>&1; do
+	if [ "$(uci -q get "network.@device[$idx].name")" = "br-lan" ]; then
+		portnames=$(uci -q get "network.@device[$idx].ports")
+		case " $portnames " in
+			*" wan "*) : ;;
+			*) uci add_list "network.@device[$idx].ports=wan" ;;
+		esac
+	fi
+	idx=$((idx + 1))
+done
+
+uci commit network
+exit 0
