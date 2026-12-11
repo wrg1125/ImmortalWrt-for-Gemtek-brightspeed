@@ -40,6 +40,9 @@ for sec in $(uci show wireless | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/
 
 	if [ "$band" = "6g" ]; then
 		# 6 GHz only allows WPA3 (SAE) with protected management frames.
+		# Same SSID with a different AKM than the 2.4/5 GHz psk2 BSS breaks
+		# the client's network identity, so 6 GHz gets its own SSID.
+		uci set "wireless.$sec.ssid=$SSID-6G"
 		uci set "wireless.$sec.encryption=sae"
 		uci set "wireless.$sec.ieee80211w=2"
 	else
@@ -48,7 +51,15 @@ for sec in $(uci show wireless | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/
 	fi
 done
 
+# Fixed channel plan vs the GL-MT3600BE main AP (2.4G ch1, 5G ch149/EHT80):
+# 2.4G ch11 and 5G ch36/EHT160 keep the two radios clear of each other.
+uci set wireless.radio0.channel='11'
+uci set wireless.radio1.channel='36'
 uci commit wireless
+
+# 11k neighbour reports: DAWN publishes the full AP list to clients.
+uci set dawn.global.set_hostapd_nr='1'
+uci commit dawn
 
 # --- network --------------------------------------------------------------
 # Pure AP: no DHCP server in this image, clients are served by 10.0.0.1.
@@ -73,6 +84,9 @@ while uci -q get "network.@device[$idx]" >/dev/null 2>&1; do
 	fi
 	idx=$((idx + 1))
 done
+
+# All four front ports sit in br-lan, so two uplink cables would form a loop.
+uci set network.@device[0].stp='1'
 
 uci commit network
 exit 0
